@@ -77,7 +77,7 @@ def same(a, b, path="root"):
     if type(a) is not type(b):
         return "{}: type {} vs {}".format(path, type(a).__name__, type(b).__name__)
     if isinstance(a, MinuteArray):
-        return same(a._data, b._data, path + "._data")
+        return same(vars(a), vars(b), path)
     if isinstance(a, array.array):
         if a.typecode != b.typecode:
             return "{}: typecode {} vs {}".format(path, a.typecode, b.typecode)
@@ -137,8 +137,12 @@ def plain_debug():
 def object_debug():
     """Values only the replay loader can read: MinuteArray and array.array, at the top level and nested."""
     history = MinuteArray({minute: minute * 0.5 for minute in range(1000)}, 1000)
+    forecast = history.copy()
+    forecast[999] = 0.0
+    forecast.recorded_load = history
     return {
         "load_minutes": history,
+        "forecast_with_recorded_load": forecast,
         "short_history": MinuteArray({0: 1.5, 1: 2.5}, 3),
         "empty_history": MinuteArray({}, 0),
         "an_array": array.array("d", [1.0, 2.5, float("nan")]),

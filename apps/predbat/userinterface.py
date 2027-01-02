@@ -504,6 +504,10 @@ def debug_value_lines(value, path_ids):
         # Written as yaml.dump writes it, so the replay loader rebuilds the same MinuteArray
         inline, below = debug_value_lines(value._data, path_ids)
         return "!!python/object:utils.MinuteArray", ["_data: " + inline] + below
+    if kind is MinuteArray and set(value.__dict__) == {"_data", "recorded_load"}:
+        # A forecast extended with Sigenergy history also carries the recorded meter for replay.
+        _, below = debug_value_lines(value.__dict__, path_ids)
+        return "!!python/object:utils.MinuteArray", below
     if kind is array.array:
         # Written as yaml.dump writes it: the apply tag with the typecode and the list of numbers
         if value.typecode == "u":
