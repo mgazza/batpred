@@ -92,10 +92,11 @@ def test_find_charge_rate(my_predbat):
             print("**** ERROR: {} minutes left, margin {}: expected a sufficient low power rate, got {}W ****".format(remaining, margin, rate * MINUTE_WATT))
             failed = 1
 
-    # Outside the margin low-power charging can slow down. At the boundary, retain an
-    # already sufficient rate rather than spending the remaining headroom.
-    for remaining in (11, 10, 5):
-        rate, _ = find_charge_rate(
+    # One or six minutes to the completion deadline both end with a one-minute step.
+    # Keep a sufficient rate once the margin starts, and log both deadlines.
+    for remaining in (20, 16, 11, 10, 5):
+        messages = []
+        rate, real = find_charge_rate(
             minutes_now,
             11.9,
             {"start": minutes_now - 60, "end": minutes_now + remaining},
@@ -108,12 +109,19 @@ def test_find_charge_rate(my_predbat):
             0,
             1,
             0.95,
-            print,
+            messages.append,
             current_charge_rate=3000 / MINUTE_WATT,
         )
         watts = round(rate * MINUTE_WATT)
-        if (remaining > 10 and watts >= 3000) or (remaining <= 10 and watts != 3000):
+        deadline = remaining - 10
+        if deadline > 0 and round(11.9 + real * deadline * 0.95, 2) < 12.0:
+            print("**** ERROR: {}W misses the target with {} minutes to the deadline ****".format(watts, deadline))
+            failed = 1
+        if (deadline >= 5 and watts >= 3000) or (deadline <= 0 and watts != 3000):
             print("**** ERROR: unexpected rate {}W with {} minutes left near the completion margin ****".format(watts, remaining))
+            failed = 1
+        if f"minutes_left: {deadline}, abs_minutes_left: {remaining}," not in messages[0] or f"minutes left: {deadline}, absolute: {remaining}," not in messages[-1]:
+            print("**** ERROR: charge rate logs lost the completion margin ****", messages)
             failed = 1
 
     return failed

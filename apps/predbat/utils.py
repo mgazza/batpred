@@ -3371,8 +3371,7 @@ def find_charge_rate(
         # Inside the completion margin a revised target can still be reachable. Use the actual
         # deadline rather than skipping the search and treating the current rate as sufficient.
         inside_margin = minutes_left <= 0
-        if inside_margin:
-            minutes_left = abs_minutes_left
+        search_minutes = abs_minutes_left if inside_margin else minutes_left
 
         # What's the lowest we could go?
         min_rate = charge_left / abs_minutes_left
@@ -3396,13 +3395,13 @@ def find_charge_rate(
             if rate_w >= min_rate_w:
                 charge_now = soc
                 rate_scale_max = 0
-                # Compute over the time period, include the completion time
-                for _minute in range(0, minutes_left, PREDICT_STEP):
+                # Count only the minutes available before the chosen deadline.
+                for _minute in range(0, search_minutes, PREDICT_STEP):
                     rate_scale = get_charge_rate_curve_cached(round(charge_now, 1), rate, soc_max, max_rate, charge_rate_curve, battery_rate_min)
                     highest_achievable_rate = max(highest_achievable_rate, rate_scale)
                     rate_scale *= battery_rate_max_scaling
                     rate_scale_max = max(rate_scale_max, rate_scale)
-                    charge_amount = rate_scale * min(PREDICT_STEP, abs_minutes_left - _minute) * battery_loss
+                    charge_amount = rate_scale * min(PREDICT_STEP, search_minutes - _minute) * battery_loss
                     charge_now += charge_amount
                     if (round(charge_now, 2) >= target_soc) and (rate_scale_max < best_rate_real):
                         best_rate = rate
