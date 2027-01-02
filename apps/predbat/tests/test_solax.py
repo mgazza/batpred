@@ -2241,6 +2241,15 @@ async def test_counter_dip_main(my_predbat):
         api.realtime_data[test_plant_id].update({"totalYield": 34.0, "totalImported": 105.0, "totalExported": 12.0, "totalCharged": 37.0, "totalDischarged": 35.0})
         return api
 
+    api = storage_plant()
+    api.realtime_device_data[inv_a]["mpptMap"]["MPPT1Power"] = 500.0
+    await api.publish_plant_info()
+    await api.publish_plant_info()
+    warnings = [msg for msg in api.log_messages if "inverter's own PV counter" in msg and "reads 0" in msg and "pv_today" in msg and "load_today" in msg]
+    if len(warnings) != 1 or state_of(api, entity("pv_yield")) != 0.0:
+        print("**** ERROR: Selecting a zero inverter counter should warn once about uncounted PV and load ****")
+        failed = True
+
     print("Test 9a: Battery discharge is counted once even with zero-valued panel inputs")
     api = storage_plant()
     await api.publish_plant_info()
@@ -2377,6 +2386,14 @@ async def test_counter_dip_main(my_predbat):
             await restarted.publish_plant_info()
             if state_of(restarted, entity("pv_yield")) != 1.0 or state_of(restarted, entity("total_load")) != 94.0:
                 print("**** ERROR: Partial discovery after restart must hold an earlier positive sum ****")
+                failed = True
+
+            restarted.realtime_device_data[inv_a].update({"totalYield": None, "mpptMap": {}, "pvMap": {}})
+            await restarted.publish_plant_info()
+            await restarted.publish_plant_info()
+            warnings = [msg for msg in restarted.log_messages if "no inverter with PV inputs" in msg]
+            if len(warnings) != 1 or state_of(restarted, entity("pv_yield")) != 1.0 or state_of(restarted, entity("total_load")) != 94.0:
+                print("**** ERROR: Losing the PV source should warn once while retaining the saved yield and current load ****")
                 failed = True
 
     api = storage_plant()

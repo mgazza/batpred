@@ -201,7 +201,8 @@ When SolaX Cloud is configured, Predbat creates the following entities for each 
 - `sensor.predbat_solax_{plant_id}_pv_capacity` - PV array capacity (kWp)
 - `sensor.predbat_solax_{plant_id}_pv_power` - Current PV power (W), summed over the plant's inverters and used for **pv_power**
 - `sensor.predbat_solax_{plant_id}_grid_power` - Current grid power (W), summed over the plant's inverters and used for **grid_power**
-- `sensor.predbat_solax_{plant_id}_pv_yield` - Total PV generation (kWh), summed from the plant's inverters and used for **pv_today**. It reads 0 on a plant whose inverters have no PV inputs, such as a lone AC-coupled battery inverter; PV on a separate inverter that SolaX does not measure is not seen, so set **pv_today** from another source if you have one
+- `sensor.predbat_solax_{plant_id}_pv_yield` - Total PV generation (kWh), summed from the plant's inverters and used for **pv_today**. A lone AC-coupled battery inverter with no PV inputs reports 0. If a PV inverter disappears, Predbat holds the last recorded total. For panels on a separate inverter that SolaX cannot measure, set **pv_today** from another source if available.
+  On a single hybrid with a battery, if the PV capacity in SolaX is blank or 0 and the inverter's own lifetime yield reads 0, Predbat uses that zero to avoid counting battery discharge as solar generation. Setting the capacity later does not change the source. PV starts counting when the inverter reports a yield above 0. Until then, **pv_today** and **load_today** will be low if the panels are generating.
 - `sensor.predbat_solax_{plant_id}_total_yield` - Total yield as reported by SolaX for the plant (kWh); on a plant with an AC-coupled battery inverter this includes battery discharge
 - `sensor.predbat_solax_{plant_id}_total_charged` - Total battery charged (kWh)
 - `sensor.predbat_solax_{plant_id}_total_discharged` - Total battery discharged (kWh)

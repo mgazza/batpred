@@ -1108,23 +1108,23 @@ class SolaxAPI(ComponentBase):
                 device_yield = 0.0
             pv_yield += device_yield
         previous = self.plant_pv_from_devices.get(plant_id)
+        if pv_yield == 0 and not self.plant_has_pv_source(plant_id):
+            if plant_id not in self.plant_no_pv_warned:
+                self.plant_no_pv_warned.add(plant_id)
+                self.log(f"Warn: SolaX API: Plant {plant_id} has no inverter with PV inputs or a yield counter. PV on another inverter is not measured, and load today will be low by whatever that PV supplies")
+            # The plant total includes battery discharge, so never substitute it for missing PV (GH#5388).
+            return previous if previous is not None else 0.0
         if previous is not None and pv_yield == 0:
             # Partial discovery can hide a producer even after a restart. Hold just the PV
             # counter, so fresh import, export and battery readings still update the load.
             return previous
         if pv_yield > 0 or (len(inverters) == 1 and self.use_zero_inverter_yield(plant_id, inverters[0])):
+            if previous is None and pv_yield == 0:
+                self.log(f"Warn: SolaX API: Plant {plant_id} is using the inverter's own PV counter, which reads 0. If the site has panels, pv_today and load_today will be low until the counter records generation")
             if previous is None or previous == 0 < pv_yield:
                 self.counter_save_due = True
             self.plant_pv_from_devices[plant_id] = pv_yield
             return pv_yield
-        # A plant with no PV inputs at all has no PV figure. Its plant total is the inverter AC output, which is
-        # battery discharge, so 0 is published rather than that. Any PV on the site is on an inverter SolaX
-        # does not measure, and the load then excludes whatever that PV supplies (GH#5388)
-        if not self.plant_has_pv_source(plant_id):
-            if plant_id not in self.plant_no_pv_warned:
-                self.plant_no_pv_warned.add(plant_id)
-                self.log(f"Warn: SolaX API: Plant {plant_id} has no inverter with PV inputs or a yield counter, PV today is published as 0. If the site has PV on another inverter it is not measured, and load today will be low by whatever that PV supplies")
-            return 0.0
         # The inverters have PV inputs but report no yield of their own, so the plant total is the only PV figure there is
         return plant_yield
 
