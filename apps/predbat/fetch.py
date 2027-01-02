@@ -955,7 +955,12 @@ class Fetch:
         # which on a clock-change day is not minutes_now back (GH#5760). The same applies to every "today" read below
         self.load_minutes_now = get_now_from_cumulative(self.load_minutes, self.minutes_since_day_start(), backwards=True)
         self.load_last_period = (self.load_minutes.get(0, 0) - self.load_minutes.get(PREDICT_STEP, 0)) * 60 / PREDICT_STEP
-        return getattr(load_minutes, "sigenergy_meter", None)
+        # The meter identifies the backfill request only. Without power filling the
+        # same array is saved for replay, where this attribute prevents compact dumps.
+        meter = getattr(load_minutes, "sigenergy_meter", None)
+        if meter is not None:
+            del load_minutes.sigenergy_meter
+        return meter
 
     def fetch_meter_load(self):
         """Fill the measured meter first, then extend the older history at its original resolution."""

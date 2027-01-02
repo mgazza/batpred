@@ -8590,10 +8590,12 @@ def test_sigenergy_load_day(my_predbat):
 
 def test_sigenergy_load_backfill(my_predbat):
     """Read through the planner, populate fourteen days and restart without repeated GETs."""
+    import io
     from pathlib import Path
 
     import yaml
     from fetch import Fetch
+    from userinterface import DebugYamlLoader, write_debug_value
     from utils import get_now_from_cumulative
 
     api = MockSigenergyAPI()
@@ -8616,14 +8618,14 @@ def test_sigenergy_load_backfill(my_predbat):
     lookback = yaml.safe_load(template.read_text())["pred_bat"]["days_previous"]
     assert lookback == [14]
 
-    def read(entity=sensor, enabled=True, days_previous=lookback):
+    def read(entity=sensor, enabled=True, days_previous=lookback, power_fill=True):
         """Use the production load sensor path with a fresh history for each plan."""
         import threading
 
         base = Fetch()
         base.components = SimpleNamespace(get_component=lambda name: api)
         base.get_history_wrapper = history
-        base.args = {"load_today": entity, "load_power": "sensor.power", "load_history_fill_enable": enabled}
+        base.args = {"load_today": entity, "load_power": "sensor.power", "load_history_fill_enable": enabled, "load_power_fill_enable": power_fill}
         base.get_arg = lambda name, default=None, **kwargs: base.args.get(name, default)
         base.prefix = "predbat"
         base.now_utc = now
@@ -8643,6 +8645,7 @@ def test_sigenergy_load_backfill(my_predbat):
     assert api._load_request is None
     read(days_previous=[7])
     assert len(api._load_request[1]) == 8
+    measured, _ = read(power_fill=False)
     original, age = read()
     assert age == 0 and len(api._load_request[1]) == 14
     api._request = AsyncMock()
@@ -8657,6 +8660,16 @@ def test_sigenergy_load_backfill(my_predbat):
     run_async(api._fetch_load_day(now))
     filled, age = read()
     assert age == 14 and api._request.call_count == 14
+    # Without power filling the original meter survives as the recorded series.
+    # Both before and after the import it must fit the compact debug writer.
+    extended, _ = read(power_fill=False)
+    for series in (extended, measured):
+        stream = io.StringIO()
+        assert write_debug_value("load_minutes", series, stream)
+        restored = yaml.load(stream.getvalue(), Loader=DebugYamlLoader)["load_minutes"]
+        assert restored._data == series._data
+        if series is extended:
+            assert restored.recorded_load._data == measured._data
     # The forecast can use the import but replay must still see the original
     # meter, both for yesterday's savings and the earlier History views.
     replay = Fetch()
