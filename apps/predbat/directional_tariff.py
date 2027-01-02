@@ -8,8 +8,6 @@ import os
 
 from http_sync import HttpError, HttpTimeout, http_post, run_async
 
-CACHE_SECONDS = 30 * 60
-
 
 class PriceUnavailable(ValueError):
     """No safe price for this direction in the current cycle."""
@@ -34,7 +32,6 @@ def _request(direction, route):
     """Retry a failed read once. Never retry an explicit rejection or log a response body."""
     url = os.environ["SUPABASE_URL"].rstrip("/") + "/functions/v1/tariff-prices"
     reason = "Service unavailable"
-    uncertain = False
     for timeout in (15, 5):
         try:
             response = http_post(
@@ -53,13 +50,9 @@ def _request(direction, route):
             if not isinstance(body, dict) or body.get("revision") != route["revision"] or body.get("direction") != direction:
                 raise RejectedTariff("Tariff identity mismatch")
             return body["slots"]
-        if response.status_code not in (408, 500, 502, 503, 504):
+        if response.status_code not in (408, 429) and response.status_code < 500:
             raise RejectedTariff("Price request rejected")
-        # Private supplier discovery also returns 503 when the agreement changed.
-        if response.status_code == 503 and route["supplier"] in ("edf", "eon"):
-            uncertain = True
-    if uncertain:
-        raise RejectedTariff("Agreement could not be verified")
+        reason = "Service unavailable (HTTP {})".format(response.status_code)
     raise Outage(reason)
 
 
@@ -87,17 +80,23 @@ def _prices(base, slots):
 
 def _remember(base, direction, entry=None):
     """One record per side. Storage is optional and never gets the price key."""
-    cache = base.__dict__.setdefault("_tariff_cache", {})
+    cache = base._tariff_cache
+    if entry is not None and base._compare_prices is not None:
+        # Compare must never replace live slots or an agreement rejection.
+        return entry
     if entry is None and direction in cache:
         return cache[direction]
     if entry is not None:
         cache[direction] = entry
-    storage = base.components.get_component("storage") if getattr(base, "components", None) else None
+    storage = base.components.get_component("storage") if base.components else None
     if storage:
         try:
             if entry is None:
                 return run_async(storage.load("directional_tariff", direction))
-            expiry = None if entry.get("blocked") else datetime.fromtimestamp(entry["received"] + CACHE_SECONDS, timezone.utc)
+            # A refresh deadline is not a contract expiry. Save until the
+            # last published interval ends and revalidate every slot on read.
+            end = entry["slots"][-1]["end"] if entry.get("slots") else entry.get("received")
+            expiry = datetime.fromtimestamp(end, timezone.utc) if end else None
             if not run_async(storage.save("directional_tariff", direction, entry, format="json", expiry=expiry)):
                 base.log("Warn: Could not save " + direction + " price cache")
         except Exception:
@@ -107,12 +106,12 @@ def _remember(base, direction, entry=None):
 
 def publish_source(base, direction, source, state, prices, route=None, until=None, reason=None, received=None):
     """Report the selected prices before downstream session and manual adjustments."""
-    if not base.args.get("tariff_directions") or getattr(base, "_compare_prices", None) is not None:
+    if not base.args.get("tariff_directions") or base._compare_prices is not None:
         return
     revision = (route or {}).get("revision")
     if route:
         # Invalidate plans on both entry to and recovery from fallback.
-        previous = base.__dict__.setdefault("_tariff_sources", {})
+        previous = base._tariff_sources
         selected = (revision, source, state == "fallback")
         if previous.get(direction) != selected or state == "unavailable":
             base.plan_valid = False
@@ -147,7 +146,7 @@ def publish_native(base, direction, source, rates, live, configured):
 
 def _live(base, direction, route, identity):
     """Share a snapshot inside Compare only. Normal cycles recheck the agreement."""
-    memo = getattr(base, "_compare_prices", None)
+    memo = base._compare_prices
     if memo is not None and identity in memo:
         rates, until = memo[identity]
         return rates.copy(), until
@@ -169,15 +168,14 @@ def _recover(base, direction, route, identity, failure):
         if entry.get("blocked"):
             raise PriceUnavailable("Agreement requires verification")
         received = entry.get("received")
-        if isinstance(failure, Outage) and type(received) is int and 0 <= now - received < CACHE_SECONDS:
+        if isinstance(failure, Outage) and type(received) is int and received <= now:
             try:
                 rates, until = _prices(base, entry["slots"])
             except (ValueError, KeyError, TypeError, OverflowError):
-                pass
+                reason += ". Saved prices expired or incomplete"
             else:
-                if base.minutes_now + 5 in rates:
-                    publish_source(base, direction, route["supplier"], "cached", rates, route, until, reason, received)
-                    return rates
+                publish_source(base, direction, route["supplier"], "cached", rates, route, until, reason, received)
+                return rates
         _remember(base, direction, {"received": now})
     if direction == "export" and route.get("fallback") is not None:
         rates = base.basic_rates([{"rate": _price(route["fallback"])}], "rates_export")

@@ -724,6 +724,9 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
         self.octopus_intelligent_dynamic = True
         self.notify_devices = ["notify"]
         self.octopus_url_cache = {}
+        self._tariff_cache = {}
+        self._tariff_sources = {}
+        self._compare_prices = None
         # apps.yaml URLs already warned about naming the old Octopus API address (GH#5786)
         self.octopus_url_migrated = set()
         self.dispatch_timeline_last = {}
@@ -1630,8 +1633,14 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
         try:
             sensor_force_replan = self.fetch_sensor_data()
         except PriceUnavailable:
-            # Do not execute the earlier agreement's plan. Recompute on recovery.
+            # No generic reset here: service actions, schedules and read-only
+            # devices have different stop semantics. Keep the last state visible.
             self.plan_valid = False
+            if self.isCharging or self.isExporting:
+                activity = "charging and export" if self.isCharging and self.isExporting else "charging" if self.isCharging else "export"
+                message = "Warn: No usable tariff price. Last {} instruction may still be active. Check the inverter.".format(activity)
+                self.log(message)
+                self.record_status(message=message, had_errors=True)
             return None
         except LoadSourceMissing:
             # Already logged and recorded; often a component that has not set load_today yet, so try again next cycle (#5092)

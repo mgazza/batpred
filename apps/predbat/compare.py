@@ -980,7 +980,7 @@ class Compare:
                         config_snapshot[key] = item.get("value")
 
         self.log("Starting comparison of tariffs")
-        prior_prices = getattr(my_predbat, "_compare_prices", None)
+        prior_prices = my_predbat._compare_prices
         my_predbat._compare_prices = {}
 
         try:

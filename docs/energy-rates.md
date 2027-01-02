@@ -42,13 +42,23 @@ For each selected direction this setting takes priority over every source below,
 leaves the normal import settings in use.
 
 If the price service is temporarily unavailable, Predbat retries once. It can reuse continuous
-prices less than 30 minutes old for the same home, supplier, direction and agreement if they
-cover the current time and the next five minutes. A gap or expired response invalidates the
+prices for the same home, supplier, direction and agreement while the published intervals
+still cover the current time. This also applies to a timeout, a rate limit or a temporary server
+error, even if the prices were fetched more than 30 minutes ago. A gap or expired response invalidates the
 saved prices. Only a fallback explicitly selected for that export agreement can replace the
 missing prices. A changed or rejected agreement rules out both the saved prices and its fallback.
 
 Without usable prices for a selected direction, Predbat skips planning and execution for that
 cycle and tries again next time. This does not cancel instructions already sent to the inverter.
+If Predbat was charging or exporting, it warns that the previous instruction may still be active.
+Check the inverter or its app. A timed window can end and still run again the next day.
+A device that needs a separate stop command may keep charging or exporting.
+
+Predbat does not disable the schedule or send a stop command just because prices are missing.
+A matching time slot could have been set by someone else. A service accepting a request does
+not confirm that the inverter stopped. Resetting the inverter could also change a reserve or
+a schedule that you set yourself.
+
 See [Price source sensors](output-data.md#price-source-sensors) to check which prices are in use.
 
 If more than one import rate source is configured, Predbat uses the first of these (in order) that is set:

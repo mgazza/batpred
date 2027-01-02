@@ -11,6 +11,10 @@ from fetch import Fetch
 def planner(args):
     """Real fetch and basic_rates methods with a synthetic SaaS home and clock."""
     pb = Fetch()
+    pb.components = None
+    pb._tariff_cache = {}
+    pb._tariff_sources = {}
+    pb._compare_prices = None
     pb.midnight_utc = datetime(2027, 1, 1, tzinfo=timezone.utc)
     pb.minutes_now = 1435
     pb.now_utc = pb.midnight_utc + timedelta(minutes=pb.minutes_now)
@@ -141,8 +145,51 @@ class DirectionalTariffTest(unittest.TestCase):
             self.assertNotIn("synthetic", str(other.log.mock_calls) + str(other.dashboard_item.mock_calls))
             other.minutes_now = 26
             other.now_utc += timedelta(minutes=26)
-            self.assertEqual(other.fetch_export_rates()[26], 8)
+            self.assertEqual(other.fetch_export_rates()[26], 9.75)
+            self.assertEqual(other.dashboard_item.call_args.kwargs["state"], "cached")
+            other.minutes_now = 30
+            other.now_utc += timedelta(minutes=4)
+            self.assertEqual(other.fetch_export_rates()[30], 8)
             self.assertEqual(other.dashboard_item.call_args.kwargs["state"], "fallback")
+
+    def test_outage_through_midnight_until_coverage_ends(self):
+        """Refresh age cannot retire a valid price. Expiry with no fallback must stop planning."""
+        from directional_tariff import PriceUnavailable
+        from http_sync import HttpTimeout
+
+        for supplier in ["edf", "eon"]:
+            with self.subTest(supplier=supplier):
+                route = dict(self.route, supplier=supplier)
+                pb = planner({"user_id": "example", "tariff_directions": {"import": route}})
+                data = response(pb, "import", "r1")
+                data["slots"][1]["end"] += 9000
+                self.post.side_effect = None
+                self.post.return_value.json.return_value = data
+                self.assertEqual(pb.fetch_import_rates()[1435], -1.25)
+                fetched = int(pb.now_utc.timestamp())
+                pb.midnight_utc += timedelta(days=1)
+                pb.now_utc += timedelta(hours=3)
+                pb.minutes_now = 175
+                for code in [408, 429, 500, 503, 529, 599, None]:
+                    outage = Mock(ok=False, status_code=code or 503)
+                    self.post.side_effect = [outage, outage if code else HttpTimeout("synthetic")]
+                    before = self.post.call_count
+                    self.assertEqual(pb.fetch_import_rates()[175], 9.75)
+                    self.assertEqual(self.post.call_count, before + 2)
+                    report = pb.dashboard_item.call_args.kwargs
+                    self.assertEqual(report["state"], "cached")
+                    self.assertEqual(report["attributes"]["received"], fetched)
+                    self.assertEqual(report["attributes"]["until"], fetched + 11100)
+                    self.assertIn(str(code) if code else "Timeout", report["attributes"]["reason"])
+                pb.minutes_now = 180
+                pb.now_utc += timedelta(minutes=5)
+                self.post.side_effect = HttpTimeout("synthetic")
+                with self.assertRaisesRegex(PriceUnavailable, "expired or incomplete"):
+                    pb.fetch_import_rates()
+                report = pb.dashboard_item.call_args.kwargs
+                self.assertEqual(report["state"], "unavailable")
+                self.assertIsNone(report["attributes"]["current"])
+                self.assertNotIn("synthetic", str(report))
 
     def test_rejection_blocks_old_prices_and_fallback(self):
         """A pending refresh, HTTP rejection or mismatched success must invalidate both paths."""
@@ -176,8 +223,7 @@ class DirectionalTariffTest(unittest.TestCase):
         self.post.return_value = Mock(ok=False, status_code=503)
         self.assertEqual(self.pb.fetch_export_rates()[1435], 0)
         self.route["supplier"] = "edf"
-        with self.assertRaises(ValueError):
-            self.pb.fetch_export_rates()
+        self.assertEqual(self.pb.fetch_export_rates()[1435], 0)
 
     def test_cache_scope_and_compare(self):
         """Separate homes and credentials. Compare edits must never mutate the shared snapshot."""
@@ -186,8 +232,21 @@ class DirectionalTariffTest(unittest.TestCase):
         self.assertEqual(self.pb.fetch_export_rates()[1435], -1.25)
         self.post.assert_called_once()
         self.pb.dashboard_item.assert_not_called()
+        self.assertEqual(self.pb._tariff_cache, {})
+        self.assertEqual(self.pb._tariff_sources, {})
+        self.pb._compare_prices = None
+        self.pb.fetch_export_rates()
+        live = self.pb._tariff_cache["export"]
+        self.pb._compare_prices = {}
+        self.post.return_value = Mock(ok=False, status_code=403)
+        with self.assertRaises(ValueError):
+            self.pb.fetch_export_rates()
+        self.assertIs(self.pb._tariff_cache["export"], live)
+        self.pb.dashboard_item.assert_called_once()
+        self.pb.record_status.assert_not_called()
         self.pb._compare_prices = None
         self.post.return_value = Mock(ok=False, status_code=503)
+        self.assertEqual(self.pb.fetch_export_rates()[1435], -1.25)
         for changes in [{"price_key": "other"}, {"revision": "r2"}, {"instance_id": "other"}, {"supplier": "other"}]:
             self.pb.args["tariff_directions"]["export"] = dict(self.route, **changes)
             self.pb.args["user_id"] = changes.get("instance_id", "example")
@@ -213,6 +272,44 @@ class DirectionalTariffTest(unittest.TestCase):
                 self.assertEqual(result["state"], expected)
                 self.assertEqual(result["attributes"]["current"], 0 if fixed else None)
                 self.assertEqual(result["attributes"]["source"], rates if fixed else metric if sensor else None)
+
+
+def _active_instruction(p, executions):
+    """Model latched services with and without a working stop. No provider I/O."""
+    from inverter import Inverter
+
+    for action, supported in [("charge", True), ("discharge", True), ("discharge", False)]:
+        active = set()
+
+        def service(name, *args, **kwargs):
+            kind, verb, _ = name.split("_")
+            if verb == "start":
+                active.add(kind)
+            elif kind == "discharge" and not supported:
+                return False
+            else:
+                active.discard(kind)
+            return True
+
+        inv = Mock(id=0, soc_percent=50, inv_has_target_soc=False, inv_has_solis_energy_control=False)
+        inv.call_service_template.side_effect = service
+        inv.get_current_charge_rate.return_value = inv.get_current_discharge_rate.return_value = 3000
+        charge = action == "charge"
+        adjust = Inverter.adjust_charge_immediate if charge else Inverter.adjust_export_immediate
+        adjust(inv, 80 if charge else 20)
+        assert active == {action}
+        inv.reset_mock()
+        p.inverters = [inv]
+        p.isCharging, p.isExporting = charge, not charge
+        p.record_status = Mock()
+        before = len(executions)
+        assert p.update_pred(scheduled=True) is None and len(executions) == before
+        assert active == {action} and not inv.mock_calls and not p.plan_valid
+        warning = "Last {} instruction may still be active".format("charging" if charge else "export")
+        assert any(warning in call.kwargs.get("message", "") and call.kwargs["had_errors"] for call in p.record_status.call_args_list)
+        # A separate stop works only where the provider implements it.
+        adjust(inv, 0 if charge else 100)
+        assert active == (set() if supported else {action})
 
 
 def _planner_cycles(pb):
@@ -255,6 +352,7 @@ def _planner_cycles(pb):
         post.return_value = Mock(ok=False, status_code=503)
         before = len(executions)
         assert p.update_pred(scheduled=True) is None and len(executions) == before
+        _active_instruction(p, executions)
 
     with patch.dict(os.environ, SUPABASE_URL="https://fake.invalid"), patch("directional_tariff.http_post", post):
         _run_fetch(pb, args=args, patches=stubs, call=cycles)
