@@ -450,6 +450,7 @@ class SolaxAPI(ComponentBase):
 
         # Plants already warned for having no inverter with PV inputs or a yield counter
         self.plant_no_pv_warned = set()
+        self.plant_missing_yield_warned = set()
 
         # When the plant and device info was last read successfully, seeded from the storage cache on
         # startup so that a restart does not re-read data that is still current, plus when it was last
@@ -1096,10 +1097,10 @@ class SolaxAPI(ComponentBase):
             # cannot split it, and instantaneous panel power is not a lifetime energy reading.
             reading = self.realtime_device_data.get(device_sn) or {}
             missing_counter = device_yield in (None, 0) and reading.get("totalYield") is None and device_sn not in self.realtime_device_failed
-            if missing_counter and plant_id in self.plant_pv_from_devices and plant_id not in self.plant_no_pv_warned:
+            if missing_counter and plant_id in self.plant_pv_from_devices and plant_id not in self.plant_missing_yield_warned:
                 inputs = (reading.get("mpptMap") or {}, reading.get("pvMap") or {})
                 if any(as_int(value) > 0 for channels in inputs for key, value in channels.items() if "Power" in key):
-                    self.plant_no_pv_warned.add(plant_id)
+                    self.plant_missing_yield_warned.add(plant_id)
                     self.log(f"Warn: SolaX API: Plant {plant_id} has a producing inverter without a yield counter. Its generation is missing from PV and household energy totals")
             if device_yield is None:
                 read_ok = device_sn in self.realtime_device_data and device_sn not in self.realtime_device_failed

@@ -51,6 +51,7 @@ class MockSolaxAPI(SolaxAPI):
         self.counter_save_due = False  # A dip started or ended, save the counter state now
         self.counter_saved = None  # When the counter state was last saved
         self.plant_no_pv_warned = set()  # Plants already warned for having no PV source
+        self.plant_missing_yield_warned = set()
         self._storage = None  # No storage cache by default in tests
         self.log_messages = []
         self.dashboard_items = {}
@@ -2394,6 +2395,18 @@ async def test_counter_dip_main(my_predbat):
             warnings = [msg for msg in restarted.log_messages if "no inverter with PV inputs" in msg]
             if len(warnings) != 1 or state_of(restarted, entity("pv_yield")) != 1.0 or state_of(restarted, entity("total_load")) != 94.0:
                 print("**** ERROR: Losing the PV source should warn once while retaining the saved yield and current load ****")
+                failed = True
+
+            # A later discovery can reveal generation without a usable counter.
+            new_sn = "XB3000000000002"
+            restarted.plant_inverters[test_plant_id].append(new_sn)
+            restarted.device_info[new_sn] = dict(restarted.device_info[inv_b], deviceSn=new_sn)
+            restarted.realtime_device_data[new_sn] = {"deviceSn": new_sn, "deviceStatus": 102, "totalYield": None, "mpptMap": {"MPPT1Power": 500.0}}
+            await restarted.publish_plant_info()
+            await restarted.publish_plant_info()
+            warnings = [msg for msg in restarted.log_messages if "without a yield counter" in msg]
+            if len(warnings) != 1 or state_of(restarted, entity("pv_yield")) != 1.0 or state_of(restarted, entity("total_load")) != 94.0:
+                print("**** ERROR: Warn once about the newly discovered producer without changing energy totals ****")
                 failed = True
 
     api = storage_plant()
