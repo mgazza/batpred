@@ -3844,22 +3844,29 @@ class Output:
         return HISTORY_DAY_MINUTES + self.history_refresh_minutes()
 
     def yesterday_car_outside_clamp(self, end_record):
-        """Metered charger kWh and cost per prediction step, on yesterday's time axis."""
+        """Return metered (kWh, cost) per step from yesterday's midnight.
+
+        end_record is the day length in minutes. Yesterday spans [-end_record, 0) on the live rate axis.
+        None keeps the slot model. An empty dict replaces it with no measured charging.
+        """
         if not self.num_cars or self.car_energy_reported_load or not self.car_charging_energy:
             return None
 
         # The Octopus cap runs from noon to noon. The live slot decoder drops everything before
         # yesterday noon, so count from yesterday's midnight with the real observation time unchanged.
-        over_cap = set()
+        over_cap = {}
         cars = self.octopus_cap_cars()
         if cars:
             history = copy.copy(self)
+            # Dispatches are decoded relative to this midnight, so their absolute confirmation times stay put.
             history.midnight_utc -= timedelta(days=1)
             history.minutes_now += end_record
             history.octopus_cap_idle = history.octopus_cap_idle_load()
             history.octopus_cap_idle_midnight = history.midnight_utc
             for car_n in cars:
-                over_cap.update(m - end_record for m in history.octopus_over_cap_minutes(car_n, history.octopus_slots[car_n]))
+                for minute, kwh in history.octopus_over_cap_minutes(car_n, history.octopus_slots[car_n]).items():
+                    live_minute = minute - end_record
+                    over_cap[live_minute] = over_cap.get(live_minute, 0.0) + kwh
 
         # Use today_cost's meter increments. Slots can go unused or exceed a single charge limit.
         steps = {}

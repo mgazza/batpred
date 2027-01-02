@@ -760,6 +760,46 @@ def _test_yesterday_car_cap_idle(my_predbat, failed):
     return failed
 
 
+def _test_yesterday_short_dispatch(my_predbat, failed):
+    """Only a confirmation for the dispatch's own half hour should use yesterday's allowance."""
+    pb = copy.copy(my_predbat)
+    pb.args = dict(my_predbat.args, octopus_slot_max=1, octopus_slot_low_rate=True)
+    pb.num_cars = 1
+    pb.car_energy_reported_load = False
+    pb.octopus_intelligent_dynamic = True
+    pb.dynamic_load_car_sensors = {0: "binary_sensor.charging"}
+    pb.rate_min_base, pb.rate_max_base = 7, 30
+    pb.io_adjusted = {}
+    pb.midnight_utc = datetime(2024, 10, 4, tzinfo=UTC)
+    pb.now_utc_real = pb.now_utc = pb.midnight_utc + timedelta(minutes=pb.minutes_now)
+    # Yesterday's 12:00-12:03 dispatch leaves 27 of 30 minutes for 13:00-13:30 if confirmed.
+    # In the last three minutes the meter saw 0.3 kWh, twice the dispatch estimate.
+    pb.octopus_slots = [[_dispatch(pb, -720, -717, 0.3), _dispatch(pb, -660, -630, 1.5)]]
+    pb.car_charging_energy = {pb.minutes_now - m: (m + 633) / 10 for m in range(-633, -629)}
+    premium = pb.over_cap_premium
+
+    def check_premium(minutes, minute, energy):
+        """Exercise the same mapping with the dispatch estimate as well as the meter."""
+        fallback.append(premium(minutes, minute, None))
+        return premium(minutes, minute, energy)
+
+    pb.over_cap_premium = check_premium
+    # Over cap, the fallback premium is 0.15 kWh at the 23p/kWh difference.
+    for period_end, expected, expected_premium in [(-690, 9, 3.45), (750, 2.1, 0), (-2130, 2.1, 0)]:
+        fallback = []
+        pb.dynamic_load_car_confirmed_periods = {0: {pb.midnight_utc + timedelta(minutes=period_end)}}
+        pb.rate_import = pb.rate_add_io_slots(0, dict.fromkeys(range(-1440, 0), 30), pb.octopus_slots[0])
+        steps = pb.yesterday_car_outside_clamp(1440)
+        cost = dp2(sum(price for _, price in steps.values()))
+        if dp2(sum(fallback)) != expected_premium:
+            print("ERROR: confirmation ending at {}, expected {}p dispatch premium, got {}p".format(period_end, expected_premium, sum(fallback)))
+            failed = True
+        if cost != expected or pb.rate_import[-631] != 7:
+            print("ERROR: confirmation ending at {}, expected {}p for the car and 7p/kWh for the house, got {}p and {}p/kWh".format(period_end, expected, cost, pb.rate_import[-631]))
+            failed = True
+    return failed
+
+
 def _test_car_slot_from_energy_sensor(my_predbat, failed):
     """Test: car-slot subtraction via the car_charging_energy sensor (non-octopus path).
 
@@ -2875,6 +2915,7 @@ def test_calculate_yesterday(my_predbat):
     failed = _test_car_slot_from_energy_sensor(my_predbat, failed)
     failed = _test_car_outside_clamp_savings(my_predbat, failed)
     failed = _test_yesterday_car_cap_idle(my_predbat, failed)
+    failed = _test_yesterday_short_dispatch(my_predbat, failed)
     failed = _test_early_exit_respects_day_rollover(my_predbat, failed)
     failed = _test_midnight_replan_rebuilds(my_predbat, failed)
     failed = _test_reconstruct_car_slots(my_predbat, failed)

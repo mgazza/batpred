@@ -1045,6 +1045,7 @@ class Prediction(PredictionBatch):
             if yesterday_car is not None:
                 # Like a withdrawn dispatch, metered charging uses surplus then grid at its own rate.
                 # Even an idle meter replaces the slots, so neither their bypass energy nor their cost accrues.
+                # With Predbat disabled there is no slot hold. The battery can still supply the house.
                 car_gone_kwh, car_gone_cost = yesterday_car.get(minute, (0.0, 0.0))
             elif car_enable:
                 car_load, car_rate_slot = in_car_slot(minute_absolute, self.num_cars, self.car_charging_slots)
