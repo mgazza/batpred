@@ -2389,15 +2389,17 @@ async def test_counter_dip_main(my_predbat):
                 print("**** ERROR: Partial discovery after restart must hold an earlier positive sum ****")
                 failed = True
 
+            restarted.realtime_data[test_plant_id]["totalImported"] = 109.0
             restarted.realtime_device_data[inv_a].update({"totalYield": None, "mpptMap": {}, "pvMap": {}})
             await restarted.publish_plant_info()
             await restarted.publish_plant_info()
             warnings = [msg for msg in restarted.log_messages if "no inverter with PV inputs" in msg]
-            if len(warnings) != 1 or state_of(restarted, entity("pv_yield")) != 1.0 or state_of(restarted, entity("total_load")) != 94.0:
+            if len(warnings) != 1 or state_of(restarted, entity("pv_yield")) != 1.0 or state_of(restarted, entity("total_load")) != 96.0:
                 print("**** ERROR: Losing the PV source should warn once while retaining the saved yield and current load ****")
                 failed = True
 
             # A later discovery can reveal generation without a usable counter.
+            restarted.realtime_data[test_plant_id]["totalImported"] = 110.0
             new_sn = "XB3000000000002"
             restarted.plant_inverters[test_plant_id].append(new_sn)
             restarted.device_info[new_sn] = dict(restarted.device_info[inv_b], deviceSn=new_sn)
@@ -2405,8 +2407,8 @@ async def test_counter_dip_main(my_predbat):
             await restarted.publish_plant_info()
             await restarted.publish_plant_info()
             warnings = [msg for msg in restarted.log_messages if "without a yield counter" in msg]
-            if len(warnings) != 1 or state_of(restarted, entity("pv_yield")) != 1.0 or state_of(restarted, entity("total_load")) != 94.0:
-                print("**** ERROR: Warn once about the newly discovered producer without changing energy totals ****")
+            if len(warnings) != 1 or state_of(restarted, entity("pv_yield")) != 1.0 or state_of(restarted, entity("total_load")) != 97.0:
+                print("**** ERROR: Warn once about the newly discovered producer while holding PV and updating load ****")
                 failed = True
 
     api = storage_plant()
