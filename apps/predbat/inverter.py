@@ -2571,7 +2571,9 @@ class Inverter(BatteryCurve):
 
     def allow_export_stop_retry(self, entity_id):
         """Signal a recovered transport without changing the planning thread's backoff state."""
-        self._export_stop_retry = (entity_id, object())
+        # Publish the entity and sequence together, using a plain number for debug replay.
+        _, previous = self._export_stop_retry
+        self._export_stop_retry = (entity_id, (previous or 0) + 1)
 
     def _write_attempts(self, name, entity_id, new_value):
         """
@@ -2594,7 +2596,7 @@ class Inverter(BatteryCurve):
         retry_stop = False
         if name == "scheduled_discharge_enable" and new_value is False:
             retry_entity, token = self._export_stop_retry
-            if retry_entity == entity_id and token is not self._used_export_stop_retry:
+            if retry_entity == entity_id and token != self._used_export_stop_retry:
                 self._used_export_stop_retry = token
                 retry_stop = True
         state = self.write_backoff.get(entity_id)

@@ -4,13 +4,16 @@ import asyncio
 import contextlib
 import datetime
 import inspect
+import io
 import json
 from unittest.mock import MagicMock, patch
 
 import gateway_status_pb2 as pb
 import inverter as inverter_module
+import yaml
 from config import INVERTER_DEF
 from inverter import Inverter
+from userinterface import write_debug_value
 from tests.test_gateway_commit import CHARGE_ENABLED, DISCHARGE_ENABLED, DISCHARGE_END, DISCHARGE_START, SLOT_END, SLOT_START, WRITE, DictClock, inject, make_gateway, make_status
 
 
@@ -246,6 +249,25 @@ class TestHubWindowCommit:
 
             inv.sleep = recover
             assert not inv.write_and_poll_switch(*stop)
+            assert inv._write_attempts(*stop) == 1
+            assert inv._write_attempts(*stop) == 0
+
+    def test_export_stop_retry_debug_round_trip(self):
+        """Debug replay must neither restore a consumed retry nor suppress the next recovery."""
+        with hub_cycle() as (inv, gw, hub, base, now):
+            inv.inv_write_backoff = True
+            stop = ("scheduled_discharge_enable", DISCHARGE_ENABLED, False)
+            inv.write_backoff[DISCHARGE_ENABLED] = {"value": False, "failures": inverter_module.INVERTER_WRITE_BACKOFF_FAILURES, "published_at": inverter_module.time.monotonic()}
+            # Go beyond Python's cached small integers so a replay checks value equality.
+            for _ in range(257):
+                inv.allow_export_stop_retry(DISCHARGE_ENABLED)
+            assert inv._write_attempts(*stop) == 1
+            stream = io.StringIO()
+            state = {"_export_stop_retry": inv._export_stop_retry, "_used_export_stop_retry": inv._used_export_stop_retry}
+            assert write_debug_value("inverters", [state], stream)
+            vars(inv).update(yaml.safe_load(stream.getvalue())["inverters"][0])
+            assert inv._write_attempts(*stop) == 0
+            inv.allow_export_stop_retry(DISCHARGE_ENABLED)
             assert inv._write_attempts(*stop) == 1
             assert inv._write_attempts(*stop) == 0
 
