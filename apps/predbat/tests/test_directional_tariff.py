@@ -253,6 +253,98 @@ class DirectionalTariffTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.pb.fetch_export_rates()
 
+    def forecast_base(self, direction, route):
+        """Use a legacy sensor that must never be read for the selected direction."""
+        from tests.test_futurerate_auto import MockFutureRateBase
+
+        b = MockFutureRateBase()
+        b.midnight_utc = self.pb.midnight_utc
+        b._tariff_sources = {}
+        b.args = {"user_id": "example", "tariff_directions": {direction: route}, "metric_octopus_" + direction: "sensor.stale", "futurerate_adjust_auto": True, "futurerate_agilepredict": True}
+        b.get_state_wrapper = Mock(side_effect=AssertionError("stale tariff sensor read"))
+        return b
+
+    def test_selected_forecast_region_and_switch(self):
+        """A forecast is valid only for the chosen side, region and agreement interval."""
+        from futurerate import FutureRate
+        from tests.test_futurerate_agilepredict import _make_agilepredict_data
+
+        midnight = int(self.pb.midnight_utc.timestamp())
+        for side in ["import", "export"]:
+            with self.subTest(side=side):
+                b = self.forecast_base(side, dict(self.route, agile={"region": "A", "start": midnight + 1800, "end": midnight + 3600}))
+                f = FutureRate(b)
+                f.download_agilepredict_data = Mock(return_value=_make_agilepredict_data(b, 0, 3, price=17))
+                buy, sell = f.futurerate_analysis({}, {})
+                self.assertEqual(buy if side == "export" else sell, {})
+                self.assertEqual(buy if side == "import" else sell, dict.fromkeys(range(30, 60), 17))
+                self.assertEqual(set((f.band_import if side == "import" else f.band_export).points), set(range(30, 60)))
+                url = f.download_agilepredict_data.call_args.args[0]
+                self.assertIn("/A/", url)
+                self.assertEqual("export=true" in url, side == "export")
+                b.get_state_wrapper.assert_not_called()
+
+    def test_non_agile_selection_blocks_legacy_prediction(self):
+        """The first unpublished minute cannot inherit the old supplier's forecast."""
+        from futurerate import FutureRate
+
+        for route in [self.route, dict(self.route, supplier="edf"), dict(self.route, supplier="fixed"), dict(self.route, agile={"region": "X"})]:
+            b = self.forecast_base("export", route)
+            b.get_state_wrapper = Mock(return_value="E-1R-AGILE-OUTGOING-19-05-13-B")
+            f = FutureRate(b)
+            f.download_agilepredict_data = Mock(return_value=[])
+            self.assertEqual(f.futurerate_analysis({}, {}), ({}, {}))
+            self.assertFalse(b.args["futurerate_adjust_export"])
+            b.get_state_wrapper.assert_not_called()
+            f.download_agilepredict_data.assert_not_called()
+
+    def test_selected_forecast_keeps_other_side_and_manual_settings(self):
+        """A native import and selected export each use their own region. Backup has no forecast."""
+        from futurerate import FutureRate
+
+        b = self.forecast_base("export", dict(self.route, agile={"region": "A"}))
+        b.args["metric_octopus_import"] = "sensor.native"
+
+        def read(entity, attribute):
+            """Only the unselected direction can use a native sensor."""
+            self.assertEqual(entity, "sensor.native")
+            return "E-1R-AGILE-24-10-01-B"
+
+        b.get_state_wrapper = read
+        f = FutureRate(b)
+        f.download_agilepredict_data = Mock(return_value=[])
+        f.futurerate_analysis({}, {})
+        self.assertEqual([c.args[0].split("/")[-2] for c in f.download_agilepredict_data.call_args_list], ["B", "A"])
+        b._tariff_sources["export"] = ("r1", "fixed", True)
+        FutureRate(b)
+        self.assertTrue(b.args["futurerate_adjust_import"])
+        self.assertFalse(b.args["futurerate_adjust_export"])
+        b._tariff_sources.clear()
+        b.args.update(futurerate_adjust_auto=False, futurerate_adjust_import=False, futurerate_adjust_export=True, futurerate_agilepredict_region="G")
+        f = FutureRate(b)
+        f.download_agilepredict_data = Mock(return_value=[])
+        f.futurerate_analysis({}, {})
+        f.download_agilepredict_data.assert_called_once()
+        self.assertIn("/G/", f.download_agilepredict_data.call_args.args[0])
+
+    def test_first_missing_export_price(self):
+        """A stale Agile forecast must not replace the EDF price after its final published minute."""
+        from futurerate import FutureRate
+        from tests.test_futurerate_agilepredict import _make_agilepredict_data
+
+        b = self.forecast_base("export", dict(self.route, supplier="edf"))
+        b.get_state_wrapper = Mock(return_value="E-1R-AGILE-OUTGOING-19-05-13-B")
+        f = FutureRate(b)
+        f.download_agilepredict_data = Mock(return_value=_make_agilepredict_data(b, 360, 1, price=87))
+        pb = planner(b.args)
+        pb.metric_future_rate_offset_export = 0
+        real = dict.fromkeys(range(360), 23)
+        pb.future_energy_rates_import, pb.future_energy_rates_export = f.futurerate_analysis({}, real)
+        prices, origin = pb.rate_replicate(real, is_import=False, use_future=True)
+        self.assertEqual((prices[359], prices[360], origin[360]), (23, 23, "copy"))
+        b.get_state_wrapper.assert_not_called()
+        f.download_agilepredict_data.assert_not_called()
+
     def test_native_status(self):
         """Distinguish a genuine zero from basic_rates filling an unconfigured export table."""
         for side in ("import", "export"):

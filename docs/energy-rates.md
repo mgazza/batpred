@@ -928,7 +928,10 @@ The approximation is only used until the real Octopus Agile rates are released a
 - **futurerate_url** - URL of future energy market prices; this should not normally need to be changed
 - **futurerate_adjust_import** and **futurerate_adjust_export** - Whether tomorrow's predicted import or export prices should be adjusted based on energy market prices or not.
   Set these depending on whether you have an Agile tariff for import, export or both.
-- **futurerate_adjust_auto** - When set to `true`, Predbat will automatically detect whether you are on an Agile tariff using the sensor attributes from
+- **futurerate_adjust_auto** - When set to `true`, Predbat uses the selected agreement for each direction managed by Predbat.com.
+  It uses the Agile region and dates supplied with that agreement. Missing details, a fixed backup or a non-Agile selection
+  disable automatic Agile forecasts for that direction. A saved sensor from an earlier tariff cannot select the forecast.
+  For a direction without a selection, Predbat detects Agile using the sensor attributes from
   the [Octopus Energy integration](https://github.com/BottlecapDave/HomeAssistant-OctopusEnergy) or Predbat's built-in Octopus Component
   (configured via `metric_octopus_import` / `metric_octopus_export`). If neither import nor export is detected as Agile, future rate fetching is skipped entirely.
   If at least one is Agile, Predbat fetches future rates and automatically calibrates only the Agile rates, overriding the manual `futurerate_adjust_import` and

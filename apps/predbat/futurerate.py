@@ -37,6 +37,7 @@ class FutureRate:
 
     def __init__(self, base):
         self.base = base
+        self.selected = base.args.get("tariff_directions") or {}
         self.record_status = base.record_status
         self.plan_interval_minutes = base.plan_interval_minutes
         self.log = base.log
@@ -206,27 +207,41 @@ class FutureRate:
 
         return calibrated_data
 
-    def import_export_is_agile(self):
-        # Figure out if we have Agile on import or export before deciding which to adjust
-        import_tariff = None
-        import_agile = False
-        import_entity = self.get_arg("metric_octopus_import", default=None, indirect=False)
-        if import_entity:
-            import_tariff = self.get_state_wrapper(import_entity, attribute="tariff")
-            if not import_tariff:
-                import_tariff = self.get_state_wrapper(import_entity, attribute="tariff_code")
-        if import_tariff and "agile" in import_tariff.lower():
-            import_agile = True
+    def _selected_agile(self, direction):
+        """Use the selected agreement, never an entity left over from an earlier tariff."""
+        route = self.selected[direction]
+        if not isinstance(route, dict) or route.get("supplier") != "octopus" or route.get("instance_id") != self.base.args.get("user_id"):
+            return None
+        agile = route.get("agile")
+        region = agile.get("region") if isinstance(agile, dict) else None
+        if not isinstance(region, str) or len(region) != 1 or region not in AGILEPREDICT_REGIONS:
+            return None
+        if self.base._tariff_sources.get(direction) == (route.get("revision"), "fixed", True):
+            return None
+        start, end = agile.get("start", 0), agile.get("end", float("inf"))
+        if type(start) not in (int, float) or type(end) not in (int, float) or not start < end:
+            return None
+        midnight = self.midnight_utc.timestamp()
+        now = midnight + self.minutes_now * 60
+        if end <= now or start >= now + self.forecast_days * 86400:
+            return None
+        return agile
 
-        export_tariff = None
-        export_agile = False
-        export_entity = self.get_arg("metric_octopus_export", default=None, indirect=False)
-        if export_entity:
-            export_tariff = self.get_state_wrapper(export_entity, attribute="tariff")
-            if not export_tariff:
-                export_tariff = self.get_state_wrapper(export_entity, attribute="tariff_code")
-        if export_tariff and "agile" in export_tariff.lower():
-            export_agile = True
+    def _tariff_for_detection(self, direction):
+        """Look up an explicitly selected tariff before considering a native sensor."""
+        if direction in self.selected:
+            return "Agile" if self._selected_agile(direction) else None
+        entity = self.get_arg("metric_octopus_" + direction, default=None, indirect=False)
+        if entity:
+            return self.get_state_wrapper(entity, attribute="tariff") or self.get_state_wrapper(entity, attribute="tariff_code")
+        return None
+
+    def import_export_is_agile(self):
+        """Only unselected directions use the legacy Octopus tariff attributes."""
+        import_tariff = self._tariff_for_detection("import")
+        export_tariff = self._tariff_for_detection("export")
+        import_agile = isinstance(import_tariff, str) and "agile" in import_tariff.lower()
+        export_agile = isinstance(export_tariff, str) and "agile" in export_tariff.lower()
         self.log("FutureRate: Detected import tariff {} agile {} export tariff {} agile {}".format(import_tariff, import_agile, export_tariff, export_agile))
         return import_agile, export_agile
 
@@ -370,6 +385,25 @@ class FutureRate:
             for minute, rate in ap_export.items():
                 mdata_export.setdefault(minute, rate)
 
+        # Never extend an Agile forecast across the start or end of its agreement.
+        # Published supplier prices remain untouched. Only forecast minutes are filtered.
+        for direction, rates in (("import", mdata_import), ("export", mdata_export)):
+            if direction not in self.selected or not rates:
+                continue
+            agile = self._selected_agile(direction)
+            if agile:
+                start, end = agile.get("start", 0), agile.get("end", float("inf"))
+                midnight = self.midnight_utc.timestamp()
+                excluded = {minute for minute in rates if not start <= midnight + minute * 60 < end}
+            else:
+                excluded = set(rates)
+            for minute in excluded:
+                del rates[minute]
+            if direction == "import":
+                self.band_import = self.band_import.without(excluded)
+            else:
+                self.band_export = self.band_export.without(excluded)
+
         return mdata_import, mdata_export
 
     def futurerate_analysis_nordpool(self, rate_import_real, rate_export_real):
@@ -406,10 +440,10 @@ class FutureRate:
             return region
         return None
 
-    def agilepredict_region(self):
+    def agilepredict_region(self, direction=None):
         """
         The Octopus region to fetch the AgilePredict forecast for: futurerate_agilepredict_region if set,
-        else the region of the configured Octopus import (then export) tariff
+        then the selected direction's region. Only native tariffs use sensor attributes.
         """
         region = self.get_arg("futurerate_agilepredict_region", None, indirect=False)
         if region:
@@ -419,8 +453,13 @@ class FutureRate:
             self.log("Warn: FutureRate: futurerate_agilepredict_region {} is not a valid Octopus region".format(region))
             return None
 
-        for arg in ["metric_octopus_import", "metric_octopus_export"]:
-            entity = self.get_arg(arg, default=None, indirect=False)
+        if direction in self.selected:
+            agile = self._selected_agile(direction)
+            return agile["region"] if agile else None
+        for side in ["import", "export"]:
+            if side in self.selected:
+                continue
+            entity = self.get_arg("metric_octopus_" + side, default=None, indirect=False)
             if not entity:
                 continue
             tariff_code = self.get_state_wrapper(entity, attribute="tariff_code")
@@ -446,26 +485,27 @@ class FutureRate:
             self.log("FutureRate: No futurerate adjustment enabled, skipping AgilePredict")
             return {}, {}, RateBand(), RateBand()
 
-        region = self.agilepredict_region()
-        if not region:
-            self.log("Warn: FutureRate: Unable to work out the Octopus region for AgilePredict, set futurerate_agilepredict_region")
-            return {}, {}, RateBand(), RateBand()
-
         base_url = str(self.get_arg("futurerate_agilepredict_url", AGILEPREDICT_DEFAULT_URL, indirect=False))
         if not base_url.endswith("/"):
             base_url += "/"
-        url = "{}{}/?days={}&high_low=true".format(base_url, region, AGILEPREDICT_DAYS)
 
-        mdata_import = {}
-        mdata_export = {}
-        band_import = RateBand()
-        band_export = RateBand()
-        if adjust_import:
-            mdata_import, band_import = self.agilepredict_to_band(self.download_agilepredict_data(url))
-        if adjust_export:
-            mdata_export, band_export = self.agilepredict_to_band(self.download_agilepredict_data(url + "&export=true"))
+        def forecast(direction, enabled):
+            """Fetch only the requested side in its own region."""
+            if not enabled:
+                return {}, RateBand()
+            region = self.agilepredict_region(direction)
+            if not region:
+                self.log("Warn: FutureRate: Unable to work out the Octopus region for AgilePredict, set futurerate_agilepredict_region")
+                return {}, RateBand()
+            url = "{}{}/?days={}&high_low=true".format(base_url, region, AGILEPREDICT_DAYS)
+            if direction == "export":
+                url += "&export=true"
+            rates, band = self.agilepredict_to_band(self.download_agilepredict_data(url))
+            self.log("FutureRate: AgilePredict region {} gave {} {} minutes".format(region, len(rates), direction))
+            return rates, band
 
-        self.log("FutureRate: AgilePredict region {} gave {} import and {} export minutes".format(region, len(mdata_import), len(mdata_export)))
+        mdata_import, band_import = forecast("import", adjust_import)
+        mdata_export, band_export = forecast("export", adjust_export)
         return mdata_import, mdata_export, band_import, band_export
 
     def agilepredict_to_band(self, pdata):
